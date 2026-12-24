@@ -1,6 +1,6 @@
 {
   "name": "Nuvio Repo",
-  "version": "1.14.2",
+  "version": "1.15.0",
   "scrapers": [
     {
       "id": "movy",
@@ -74,7 +74,7 @@
       "id": "kisskh",
       "name": "Kisskh",
       "description": "Asian dramas, anime, and movies with multi-language subtitles from Kisskh",
-      "version": "1.1.2",
+      "version": "1.2.0",
       "author": "Nuvio Team",
       "supportedTypes": [
         "movie",
@@ -82,6 +82,7 @@
       ],
       "filename": "providers/kisskh.js",
       "enabled": true,
+      "hasSettings": true,
       "formats": [
         "m3u8",
         "mp4"

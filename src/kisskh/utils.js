@@ -1,11 +1,37 @@
 import { TMDB_BASE_URL, TMDB_API_KEY } from './constants.js';
 
+export const PLAIN_SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt', 'ass', 'ssa', 'sub']);
+
 export function normalizeSubtitleUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return '';
     const trimmed = rawUrl.trim();
     if (!trimmed) return '';
     if (trimmed.startsWith('//')) return `https:${trimmed}`;
     return trimmed;
+}
+
+export function getSubtitleExtension(rawUrl) {
+    const normalized = normalizeSubtitleUrl(rawUrl);
+    if (!normalized) return '';
+    const withoutQuery = normalized.split('#')[0].split('?')[0];
+    let subPath = withoutQuery;
+    const schemeIdx = withoutQuery.indexOf('://');
+    if (schemeIdx !== -1) {
+        const pathStart = withoutQuery.indexOf('/', schemeIdx + 3);
+        if (pathStart === -1) return '';
+        subPath = withoutQuery.slice(pathStart);
+    }
+    const lastSlash = subPath.lastIndexOf('/');
+    const lastSegment = lastSlash === -1 ? subPath : subPath.slice(lastSlash + 1);
+    if (!lastSegment) return '';
+    const lastDot = lastSegment.lastIndexOf('.');
+    if (lastDot <= 0 || lastDot === lastSegment.length - 1) return '';
+    return lastSegment.slice(lastDot + 1).toLowerCase();
+}
+
+export function isEncryptedSubtitleUrl(rawUrl) {
+    const ext = getSubtitleExtension(rawUrl);
+    return ext !== '' && !PLAIN_SUBTITLE_EXTENSIONS.has(ext);
 }
 
 export async function getTMDBDetails(tmdbId, mediaType, season = 1) {

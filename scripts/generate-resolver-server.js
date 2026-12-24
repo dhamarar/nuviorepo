@@ -27,6 +27,9 @@ const serverCode = `/**
 
 const http = require('http');
 const urlParser = require('url');
+const crypto = require('crypto');
+const dns = require('dns').promises;
+const net = require('net');
 
 const CRUSH_WASM_RAW_B64 = "${b64Wasm}";
 
@@ -171,9 +174,337 @@ const CORS_HEADERS = {
     "Access-Control-Allow-Headers": "*"
 };
 
+// ===== Kisskh Subtitle Decrypt Proxy Helpers =====
+const PLAIN_SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt', 'ass', 'ssa', 'sub']);
+const KISSKH_SUBTITLE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Referer": "https://kisskh.co/",
+    "Origin": "https://kisskh.co",
+    "Accept": "application/json, text/plain, */*"
+};
+const KISSKH_KEY_PAIRS = {
+    txt: { name: 'txt', key: Buffer.from('8056483646328763', 'utf8'), iv: Buffer.from('6852612370185273', 'utf8') },
+    txt1: { name: 'txt1', key: Buffer.from('AmSmZVcH93UQUezi', 'utf8'), iv: Buffer.from('ReBKWW8cqdjPEnF6', 'utf8') },
+    other: { name: 'other', key: Buffer.from('sWODXX04QRTkHdlZ', 'utf8'), iv: Buffer.from('8pwhapJeC4hrS9hO', 'utf8') }
+};
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const SUB_BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+const SUB_MAX_BYTES = 5 * 1024 * 1024;
+const SUB_CACHE_MAX_ENTRIES = 100;
+const SUB_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const SUB_CACHE_TTL_MS = 60 * 60 * 1000;
+const SUB_REGISTRY_MAX_ENTRIES = 500;
+const SUB_MAX_REDIRECTS = 3;
+
+const subtitleCache = new Map();
+let subtitleCacheBytes = 0;
+const registeredSubtitles = new Map();
+
+function subCacheGet(key) {
+    const entry = subtitleCache.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.ts > SUB_CACHE_TTL_MS) {
+        subtitleCacheBytes -= entry.bytes;
+        subtitleCache.delete(key);
+        return null;
+    }
+    subtitleCache.delete(key);
+    subtitleCache.set(key, entry);
+    return entry;
+}
+
+function subCacheSet(key, body, contentType) {
+    const bytes = Buffer.byteLength(body, 'utf8');
+    if (bytes > SUB_CACHE_MAX_BYTES) return;
+    if (subtitleCache.has(key)) {
+        subtitleCacheBytes -= subtitleCache.get(key).bytes;
+        subtitleCache.delete(key);
+    }
+    while (subtitleCache.size > 0 && (subtitleCache.size >= SUB_CACHE_MAX_ENTRIES || subtitleCacheBytes + bytes > SUB_CACHE_MAX_BYTES)) {
+        const oldestKey = subtitleCache.keys().next().value;
+        subtitleCacheBytes -= subtitleCache.get(oldestKey).bytes;
+        subtitleCache.delete(oldestKey);
+    }
+    subtitleCache.set(key, { body, contentType, bytes, ts: Date.now() });
+    subtitleCacheBytes += bytes;
+}
+
+function registerSubtitleUrl(normalizedUrl) {
+    const id = crypto.createHash('sha256').update(normalizedUrl).digest('hex').slice(0, 24);
+    if (registeredSubtitles.has(id)) {
+        registeredSubtitles.delete(id);
+    } else if (registeredSubtitles.size >= SUB_REGISTRY_MAX_ENTRIES) {
+        const oldestKey = registeredSubtitles.keys().next().value;
+        registeredSubtitles.delete(oldestKey);
+    }
+    registeredSubtitles.set(id, { url: normalizedUrl, ts: Date.now() });
+    return id;
+}
+
+function normalizeSubtitleUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('//')) return \`https:\${trimmed}\`;
+    return trimmed;
+}
+
+function getSubtitleExtension(rawUrl) {
+    const normalized = normalizeSubtitleUrl(rawUrl);
+    if (!normalized) return '';
+    const withoutQuery = normalized.split('#')[0].split('?')[0];
+    let subPath = withoutQuery;
+    const schemeIdx = withoutQuery.indexOf('://');
+    if (schemeIdx !== -1) {
+        const pathStart = withoutQuery.indexOf('/', schemeIdx + 3);
+        if (pathStart === -1) return '';
+        subPath = withoutQuery.slice(pathStart);
+    }
+    const lastSlash = subPath.lastIndexOf('/');
+    const lastSegment = lastSlash === -1 ? subPath : subPath.slice(lastSlash + 1);
+    if (!lastSegment) return '';
+    const lastDot = lastSegment.lastIndexOf('.');
+    if (lastDot <= 0 || lastDot === lastSegment.length - 1) return '';
+    return lastSegment.slice(lastDot + 1).toLowerCase();
+}
+
+function isEncryptedSubtitleUrl(rawUrl) {
+    const ext = getSubtitleExtension(rawUrl);
+    return ext !== '' && !PLAIN_SUBTITLE_EXTENSIONS.has(ext);
+}
+
+function getKeyOrderForExtension(ext) {
+    const cleanExt = String(ext || '').toLowerCase();
+    if (cleanExt === 'txt') return [KISSKH_KEY_PAIRS.txt, KISSKH_KEY_PAIRS.txt1, KISSKH_KEY_PAIRS.other];
+    if (cleanExt === 'txt1') return [KISSKH_KEY_PAIRS.txt1, KISSKH_KEY_PAIRS.txt, KISSKH_KEY_PAIRS.other];
+    return [KISSKH_KEY_PAIRS.other, KISSKH_KEY_PAIRS.txt1, KISSKH_KEY_PAIRS.txt];
+}
+
+function isReadableSubtitleText(text) {
+    if (typeof text !== 'string' || text.length === 0) return false;
+    if (text.length === 1) {
+        const code = text.charCodeAt(0);
+        return code >= 32 && code !== 0x7f && code !== 0xfffd;
+    }
+    let validCount = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code === 9 || code === 10 || code === 13 || (code >= 32 && code !== 0x7f && code !== 0xfffd)) {
+            validCount++;
+        }
+    }
+    return (validCount / text.length) > 0.9;
+}
+
+function isSubtitleStructureLine(line) {
+    const trimmed = String(line).trim();
+    if (!trimmed) return true;
+    if (trimmed === 'WEBVTT' || trimmed.startsWith('WEBVTT ') || trimmed.startsWith('WEBVTT\\t')) return true;
+    if (trimmed === 'NOTE' || trimmed.startsWith('NOTE ') || trimmed.startsWith('NOTE\\t')) return true;
+    if (trimmed.includes('-->')) return true;
+    if (/^\\d+$/.test(trimmed)) return true;
+    return false;
+}
+
+function decodeBase64CipherStrict(str) {
+    if (typeof str !== 'string') return null;
+    if (str.length < 24 || str.length % 4 !== 0) return null;
+    if (!SUB_BASE64_REGEX.test(str)) return null;
+    const buf = Buffer.from(str, 'base64');
+    if (buf.length === 0 || buf.length % 16 !== 0) return null;
+    return buf;
+}
+
+function decryptKisskhSubtitleLine(line, keyOrder) {
+    if (isSubtitleStructureLine(line)) return line;
+    const candidate = String(line).trim();
+    const cipherBuf = decodeBase64CipherStrict(candidate);
+    if (!cipherBuf) return line;
+
+    for (let i = 0; i < keyOrder.length; i++) {
+        const pair = keyOrder[i];
+        try {
+            const decipher = crypto.createDecipheriv('aes-128-cbc', pair.key, pair.iv);
+            decipher.setAutoPadding(true);
+            const plainBuf = Buffer.concat([decipher.update(cipherBuf), decipher.final()]);
+            const decoded = STRICT_UTF8_DECODER.decode(plainBuf);
+            if (isReadableSubtitleText(decoded)) {
+                return decoded;
+            }
+        } catch (err) {
+            // Try next key pair
+        }
+    }
+    return line;
+}
+
+function decryptKisskhSubtitleContent(rawText, ext) {
+    const withoutBom = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+    const lines = withoutBom.split(/\\r?\\n/);
+    const keyOrder = getKeyOrderForExtension(ext);
+    const out = new Array(lines.length);
+    for (let i = 0; i < lines.length; i++) {
+        out[i] = decryptKisskhSubtitleLine(lines[i], keyOrder);
+    }
+    return out.join('\\n');
+}
+
+function getSubtitleContentType(content) {
+    return typeof content === 'string' && content.startsWith('WEBVTT')
+        ? 'text/vtt; charset=utf-8'
+        : 'application/x-subrip; charset=utf-8';
+}
+
+function isPrivateOrReservedIp(ip) {
+    const version = net.isIP(ip);
+    if (version === 4) {
+        const parts = ip.split('.').map(Number);
+        const [a, b] = parts;
+        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 169 && b === 254) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+        if (a >= 224) return true; // Multicast & reserved
+        return false;
+    }
+    if (version === 6) {
+        const lower = ip.toLowerCase();
+        if (lower === '::' || lower === '::1') return true;
+        if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:')) return true;
+        if (lower.startsWith('ff')) return true;
+        const v4MappedDotted = lower.match(/^::ffff:(\\d+\\.\\d+\\.\\d+\\.\\d+)$/);
+        if (v4MappedDotted) return isPrivateOrReservedIp(v4MappedDotted[1]);
+        const v4MappedHex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (v4MappedHex) {
+            const hi = parseInt(v4MappedHex[1], 16);
+            const lo = parseInt(v4MappedHex[2], 16);
+            const dotted = \`\${(hi >> 8) & 255}.\${hi & 255}.\${(lo >> 8) & 255}.\${lo & 255}\`;
+            return isPrivateOrReservedIp(dotted);
+        }
+        return false;
+    }
+    return true;
+}
+
+function isHostnameAllowedByEnv(hostname) {
+    const raw = (process.env.SUBTITLE_ALLOWED_HOSTS || '').trim();
+    if (!raw) return true;
+    const lowerHost = hostname.toLowerCase();
+    const allowlist = raw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    return allowlist.some(entry => lowerHost === entry || lowerHost.endsWith('.' + entry));
+}
+
+async function assertSafeSubtitleUrl(rawUrl) {
+    let parsed;
+    try {
+        parsed = new URL(rawUrl);
+    } catch (e) {
+        throw new Error('Invalid subtitle URL');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Unsupported URL protocol');
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('Credentials in URL are not allowed');
+    }
+    const hostname = parsed.hostname.replace(/^\\[|\\]$/g, '').toLowerCase();
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local')) {
+        throw new Error('Blocked host');
+    }
+    if (!isHostnameAllowedByEnv(hostname)) {
+        throw new Error('Host not in SUBTITLE_ALLOWED_HOSTS');
+    }
+    if (net.isIP(hostname)) {
+        if (isPrivateOrReservedIp(hostname)) throw new Error('Blocked private IP');
+        return parsed.toString();
+    }
+    const addresses = await dns.lookup(hostname, { all: true });
+    if (!Array.isArray(addresses) || addresses.length === 0) {
+        throw new Error('Unable to resolve subtitle host');
+    }
+    for (const addr of addresses) {
+        if (isPrivateOrReservedIp(addr.address)) {
+            throw new Error('Blocked resolved private IP');
+        }
+    }
+    return parsed.toString();
+}
+
+async function fetchSubtitleWithGuard(initialUrl) {
+    let currentUrl = await assertSafeSubtitleUrl(initialUrl);
+    for (let hop = 0; hop <= SUB_MAX_REDIRECTS; hop++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        try {
+            const upstream = await fetch(currentUrl, {
+                method: 'GET',
+                headers: KISSKH_SUBTITLE_HEADERS,
+                redirect: 'manual',
+                signal: controller.signal
+            });
+            if (upstream.status >= 300 && upstream.status < 400) {
+                const loc = upstream.headers.get('location');
+                if (!loc || hop === SUB_MAX_REDIRECTS) {
+                    throw new Error('Too many redirects');
+                }
+                const nextUrl = new URL(loc, currentUrl).toString();
+                currentUrl = await assertSafeSubtitleUrl(nextUrl);
+                continue;
+            }
+            if (!upstream.ok) {
+                throw new Error(\`Upstream HTTP \${upstream.status}\`);
+            }
+            const arrayBuf = await upstream.arrayBuffer();
+            if (arrayBuf.byteLength === 0) {
+                throw new Error('Empty subtitle response');
+            }
+            if (arrayBuf.byteLength > SUB_MAX_BYTES) {
+                throw new Error('Subtitle exceeds maximum size');
+            }
+            return { text: Buffer.from(arrayBuf).toString('utf8'), finalUrl: currentUrl };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    throw new Error('Redirect limit exceeded');
+}
+
+function readJsonBody(req, maxBytes = 64 * 1024) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        req.on('data', chunk => {
+            total += chunk.length;
+            if (total > maxBytes) {
+                req.destroy();
+                reject(new Error('Request body too large'));
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            try {
+                const raw = Buffer.concat(chunks).toString('utf8');
+                resolve(raw ? JSON.parse(raw) : {});
+            } catch (e) {
+                reject(new Error('Invalid JSON body'));
+            }
+        });
+        req.on('error', reject);
+    });
+}
+
+function looksLikeHtmlError(text) {
+    const head = String(text || '').replace(/^\\uFEFF/, '').trimStart().slice(0, 64).toLowerCase();
+    return head.startsWith('<!doctype html') || head.startsWith('<html');
+}
+
 async function handleRequest(req, res) {
-    const proto = req.headers['x-forwarded-proto'] || (req.headers.host && req.headers.host.includes('localhost') ? 'http' : 'https');
-    const parsedUrl = new URL(req.url, \`\${proto}://\${req.headers.host || 'localhost'}\`);
+    const hostHeader = String(req.headers.host || 'localhost');
+    const isLoopbackHost = /^(localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d+)?$/i.test(hostHeader);
+    const proto = req.headers['x-forwarded-proto'] || (req.socket && req.socket.encrypted ? 'https' : (isLoopbackHost ? 'http' : 'https'));
+    const parsedUrl = new URL(req.url, \`\${proto}://\${hostHeader}\`);
     const pathname = parsedUrl.pathname;
     const origin = parsedUrl.origin;
 
@@ -195,6 +526,8 @@ async function handleRequest(req, res) {
             endpoints: {
                 stream: "/api/stream?tmdb={tmdb_id}&type=movie|series&server=lisbon",
                 playlist: "/api/playlist?url={url}&height={height}",
+                subtitle: "/api/subtitle.srt?url={encoded_subtitle_url}",
+                subtitle_register: "POST /api/subtitle/register",
                 diagnostics: "/diag"
             }
         }, null, 2));
@@ -334,6 +667,108 @@ async function handleRequest(req, res) {
         } catch (e) {
             res.writeHead(500, CORS_HEADERS);
             res.end("Playlist error: " + e.message);
+            return;
+        }
+    }
+
+    // Kisskh Subtitle Register (stateful allowlist mode)
+    if (pathname === '/api/subtitle/register' && req.method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            const list = Array.isArray(body.urls) ? body.urls : [];
+            if (list.length === 0 || list.length > 50) {
+                res.writeHead(400, { 'Content-Type': 'application/json', ...CORS_HEADERS });
+                res.end(JSON.stringify({ error: "Provide 1-50 URLs in 'urls' array" }));
+                return;
+            }
+            const items = [];
+            for (const raw of list) {
+                const normalized = normalizeSubtitleUrl(typeof raw === 'string' ? raw : '');
+                if (!normalized) continue;
+                await assertSafeSubtitleUrl(normalized);
+                const id = registerSubtitleUrl(normalized);
+                items.push({ id, url: \`\${origin}/api/subtitle.srt?id=\${id}\` });
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', ...CORS_HEADERS });
+            res.end(JSON.stringify({ items }));
+            return;
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json', ...CORS_HEADERS });
+            res.end(JSON.stringify({ error: err.message }));
+            return;
+        }
+    }
+
+    // Kisskh Subtitle Decrypt Proxy (/api/subtitle.srt)
+    if (pathname === '/api/subtitle.srt' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const regId = parsedUrl.searchParams.get('id');
+        const rawUrlParam = parsedUrl.searchParams.get('url');
+        let targetUrl = '';
+
+        if (regId) {
+            const entry = registeredSubtitles.get(regId);
+            if (!entry) {
+                res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...CORS_HEADERS });
+                res.end('Subtitle ID not registered');
+                return;
+            }
+            targetUrl = entry.url;
+        } else if (rawUrlParam) {
+            if (process.env.SUBTITLE_PROXY_REQUIRE_REGISTERED === '1') {
+                res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...CORS_HEADERS });
+                res.end('Only registered subtitle IDs are allowed');
+                return;
+            }
+            targetUrl = normalizeSubtitleUrl(rawUrlParam);
+        } else {
+            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...CORS_HEADERS });
+            res.end("Missing 'url' or 'id' query parameter");
+            return;
+        }
+
+        try {
+            const safeUrl = await assertSafeSubtitleUrl(targetUrl);
+            const cached = subCacheGet(safeUrl);
+            if (cached) {
+                res.writeHead(200, {
+                    'Content-Type': cached.contentType,
+                    'Cache-Control': 'public, max-age=3600',
+                    'X-Subtitle-Cache': 'HIT',
+                    ...CORS_HEADERS
+                });
+                res.end(req.method === 'HEAD' ? undefined : cached.body);
+                return;
+            }
+
+            const { text, finalUrl } = await fetchSubtitleWithGuard(safeUrl);
+            if (looksLikeHtmlError(text)) {
+                res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', ...CORS_HEADERS });
+                res.end('Upstream returned HTML instead of subtitle');
+                return;
+            }
+
+            const ext = getSubtitleExtension(safeUrl) || getSubtitleExtension(finalUrl);
+            const isEncrypted = isEncryptedSubtitleUrl(safeUrl);
+            const output = isEncrypted
+                ? decryptKisskhSubtitleContent(text, ext)
+                : (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+
+            const contentType = getSubtitleContentType(output);
+            subCacheSet(safeUrl, output, contentType);
+
+            res.writeHead(200, {
+                'Content-Type': contentType,
+                'Cache-Control': 'public, max-age=3600',
+                'X-Subtitle-Cache': 'MISS',
+                ...CORS_HEADERS
+            });
+            res.end(req.method === 'HEAD' ? undefined : output);
+            return;
+        } catch (err) {
+            const msg = err && err.message ? err.message : 'Subtitle proxy error';
+            const isBlocked = /Invalid|Unsupported|Credentials|Blocked|allowlist|SUBTITLE_ALLOWED_HOSTS/i.test(msg);
+            res.writeHead(isBlocked ? 403 : 502, { 'Content-Type': 'text/plain; charset=utf-8', ...CORS_HEADERS });
+            res.end(msg);
             return;
         }
     }

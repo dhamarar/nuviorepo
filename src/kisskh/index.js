@@ -1,6 +1,6 @@
 import { MAIN_URL, HEADERS, SUBTITLE_HEADERS } from './constants.js';
 import { getKey } from './crypto.js';
-import { getTMDBDetails, findBestMatch, extractSeasonInfo, normalizeSubtitleUrl } from './utils.js';
+import { getTMDBDetails, findBestMatch, extractSeasonInfo, normalizeSubtitleUrl, isEncryptedSubtitleUrl } from './utils.js';
 
 async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
     let id = tmdbId;
@@ -190,8 +190,12 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
         const subKkey = getKey(episodeId, true);
 
         // 6. Ambil subtitle multi-bahasa
-        // Catatan: NuvioMobile/NuvioTV memuat subtitle eksternal melalui OkHttp (hanya http/https),
-        // sehingga data: URI tidak didukung di runtime plugin tanpa proxy HTTP eksternal.
+        // Jika subtitleProxyUrl dikonfigurasi di Settings, subtitle terenkripsi (.txt, .txt1, dst.)
+        // akan diarahkan ke proxy HTTP /api/subtitle.srt agar terbaca oleh OkHttp/player Nuvio.
+        const settings = globalThis.SCRAPER_SETTINGS || {};
+        const rawProxyBase = String(settings.subtitleProxyUrl || "").trim().replace(/\/+$/, "");
+        const proxyBase = /^https?:\/\//i.test(rawProxyBase) ? rawProxyBase : "";
+
         const subtitles = [];
         if (subKkey) {
             try {
@@ -202,11 +206,22 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                     if (Array.isArray(subList)) {
                         for (const sItem of subList) {
                             const url = normalizeSubtitleUrl(sItem && sItem.src);
-                            if (url) {
+                            if (!url) continue;
+
+                            const language = (sItem.land || "en").toLowerCase();
+                            const name = sItem.label || sItem.land || "Subtitle";
+
+                            if (proxyBase && isEncryptedSubtitleUrl(url)) {
+                                subtitles.push({
+                                    url: `${proxyBase}/api/subtitle.srt?url=${encodeURIComponent(url)}`,
+                                    language: language,
+                                    name: name
+                                });
+                            } else {
                                 subtitles.push({
                                     url: url,
-                                    language: (sItem.land || "en").toLowerCase(),
-                                    name: sItem.label || sItem.land || "Subtitle",
+                                    language: language,
+                                    name: name,
                                     headers: SUBTITLE_HEADERS
                                 });
                             }
@@ -276,4 +291,17 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
     return streams;
 }
 
-module.exports = { getStreams };
+async function onSettings() {
+    return [
+        { type: "header", label: "Subtitle Decryption" },
+        {
+            type: "text",
+            key: "subtitleProxyUrl",
+            label: "Subtitle Decrypt Proxy URL",
+            placeholder: "https://your-resolver.vercel.app",
+            description: "Optional Node/Vercel resolver URL (/api/subtitle.srt) to decrypt Kisskh .txt/.txt1/.txt2/.txt3 subtitles."
+        }
+    ];
+}
+
+module.exports = { getStreams, onSettings };

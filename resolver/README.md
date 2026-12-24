@@ -60,3 +60,18 @@ Jika Anda menggunakan Nuvio di perangkat yang satu jaringan Wi-Fi dengan PC Anda
 3. Masukkan ke Nuvio:
    `http://192.168.1.10:3000`
 4. Selesai!
+
+---
+
+## Endpoint Proxy Subtitle Kisskh (`/api/subtitle.srt`)
+Server resolver ini juga menyediakan proxy dekripsi subtitle AES-128-CBC untuk provider **Kisskh** (`.txt`, `.txt1`, `.txt2`, `.txt3`, dst.):
+
+- `GET /api/subtitle.srt?url=<encoded_subtitle_url>` — mengunduh, mendekripsi per-baris (dengan urutan fallback kunci berdasarkan ekstensi + strict UTF-8), lalu mengembalikan `text/vtt; charset=utf-8` (jika diawali `WEBVTT`) atau `application/x-subrip; charset=utf-8`. Dilengkapi LRU cache in-memory terbatas dan proteksi SSRF (memblokir localhost/private IP/redirect ke IP privat).
+- `POST /api/subtitle/register` — opsi registrasi daftar URL (`{ "urls": ["..."] }`) yang mengembalikan URL `/api/subtitle.srt?id=<id>` untuk mode stateful allowlist.
+- Environment variable opsional:
+  - `SUBTITLE_ALLOWED_HOSTS` — daftar host/domain yang diizinkan (dipisah koma).
+  - `SUBTITLE_PROXY_REQUIRE_REGISTERED=1` — tolak `?url=...` langsung dan hanya izinkan `?id=...` yang sudah terdaftar.
+
+Untuk mengaktifkan di aplikasi Nuvio:
+**Nuvio -> Settings -> Kisskh -> Subtitle Decrypt Proxy URL**:
+`https://<domain-resolver-anda>`

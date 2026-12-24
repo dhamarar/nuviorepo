@@ -1,20 +1,27 @@
 import CryptoJS from 'crypto-js';
 import { SUBTITLE_HEADERS } from './constants.js';
-import { normalizeSubtitleUrl } from './utils.js';
+import {
+    PLAIN_SUBTITLE_EXTENSIONS,
+    normalizeSubtitleUrl,
+    getSubtitleExtension,
+    isEncryptedSubtitleUrl
+} from './utils.js';
 
-export { normalizeSubtitleUrl };
+export {
+    PLAIN_SUBTITLE_EXTENSIONS,
+    normalizeSubtitleUrl,
+    getSubtitleExtension,
+    isEncryptedSubtitleUrl
+};
 
 /**
  * Encrypted subtitle decryption and delivery helper for Kisskh.
  *
  * Kisskh runs inside Nuvio's embedded QuickJS plugin sandbox (no Node built-ins,
- * no local HTTP server, no filesystem write access, no timers, and TextDecoder /
- * TextEncoder are empty stubs). Decrypted subtitles are therefore returned as
- * RFC 2397 `data:` URIs with a bounded in-memory LRU cache so they work with
- * both primary and backup/third-party streams without an external proxy.
+ * no local HTTP server, no filesystem write access, no timers).
+ * Note: Nuvio's OkHttp subtitle loader only supports http/https (not data: URIs).
+ * Production decryption is served by resolver/server.js (/api/subtitle.srt).
  */
-
-export const PLAIN_SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt', 'ass', 'ssa', 'sub']);
 
 export const SUBTITLE_KEY_CONFIG = {
     txt: {
@@ -128,35 +135,6 @@ export function clearSubtitleCache() {
 
 export function getSubtitleCacheSize() {
     return subtitleCache.size;
-}
-
-export function getSubtitleExtension(rawUrl) {
-    const normalized = normalizeSubtitleUrl(rawUrl);
-    if (!normalized) return '';
-
-    const withoutQuery = normalized.split('#')[0].split('?')[0];
-
-    let path = withoutQuery;
-    const schemeIdx = withoutQuery.indexOf('://');
-    if (schemeIdx !== -1) {
-        const pathStart = withoutQuery.indexOf('/', schemeIdx + 3);
-        if (pathStart === -1) return '';
-        path = withoutQuery.slice(pathStart);
-    }
-
-    const lastSlash = path.lastIndexOf('/');
-    const lastSegment = lastSlash === -1 ? path : path.slice(lastSlash + 1);
-    if (!lastSegment) return '';
-
-    const lastDot = lastSegment.lastIndexOf('.');
-    if (lastDot <= 0 || lastDot === lastSegment.length - 1) return '';
-
-    return lastSegment.slice(lastDot + 1).toLowerCase();
-}
-
-export function isEncryptedSubtitleUrl(rawUrl) {
-    const ext = getSubtitleExtension(rawUrl);
-    return ext !== '' && !PLAIN_SUBTITLE_EXTENSIONS.has(ext);
 }
 
 export function getKeyOrderForExtension(ext) {

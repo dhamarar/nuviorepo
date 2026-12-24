@@ -1,6 +1,6 @@
 /**
  * kisskh - Built from src/kisskh/
- * Generated: 2026-12-24T05:20:23.643Z
+ * Generated: 2026-12-24T06:47:23.914Z
  */
 var __async = (__this, __arguments, generator) => {
   return new Promise((resolve, reject) => {
@@ -211,6 +211,7 @@ function getKey(episodeId, isSub = false) {
 }
 
 // src/kisskh/utils.js
+var PLAIN_SUBTITLE_EXTENSIONS = /* @__PURE__ */ new Set(["srt", "vtt", "ass", "ssa", "sub"]);
 function normalizeSubtitleUrl(rawUrl) {
   if (typeof rawUrl !== "string")
     return "";
@@ -220,6 +221,32 @@ function normalizeSubtitleUrl(rawUrl) {
   if (trimmed.startsWith("//"))
     return `https:${trimmed}`;
   return trimmed;
+}
+function getSubtitleExtension(rawUrl) {
+  const normalized = normalizeSubtitleUrl(rawUrl);
+  if (!normalized)
+    return "";
+  const withoutQuery = normalized.split("#")[0].split("?")[0];
+  let subPath = withoutQuery;
+  const schemeIdx = withoutQuery.indexOf("://");
+  if (schemeIdx !== -1) {
+    const pathStart = withoutQuery.indexOf("/", schemeIdx + 3);
+    if (pathStart === -1)
+      return "";
+    subPath = withoutQuery.slice(pathStart);
+  }
+  const lastSlash = subPath.lastIndexOf("/");
+  const lastSegment = lastSlash === -1 ? subPath : subPath.slice(lastSlash + 1);
+  if (!lastSegment)
+    return "";
+  const lastDot = lastSegment.lastIndexOf(".");
+  if (lastDot <= 0 || lastDot === lastSegment.length - 1)
+    return "";
+  return lastSegment.slice(lastDot + 1).toLowerCase();
+}
+function isEncryptedSubtitleUrl(rawUrl) {
+  const ext = getSubtitleExtension(rawUrl);
+  return ext !== "" && !PLAIN_SUBTITLE_EXTENSIONS.has(ext);
 }
 function getTMDBDetails(tmdbId, mediaType, season = 1) {
   return __async(this, null, function* () {
@@ -563,6 +590,9 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
       console.log(`[Kisskh] Target Episode ID: ${episodeId} (Number: ${targetEpisode.number})`);
       const videoKkey = getKey(episodeId, false);
       const subKkey = getKey(episodeId, true);
+      const settings = globalThis.SCRAPER_SETTINGS || {};
+      const rawProxyBase = String(settings.subtitleProxyUrl || "").trim().replace(/\/+$/, "");
+      const proxyBase = /^https?:\/\//i.test(rawProxyBase) ? rawProxyBase : "";
       const subtitles = [];
       if (subKkey) {
         try {
@@ -573,11 +603,21 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
             if (Array.isArray(subList)) {
               for (const sItem of subList) {
                 const url = normalizeSubtitleUrl(sItem && sItem.src);
-                if (url) {
+                if (!url)
+                  continue;
+                const language = (sItem.land || "en").toLowerCase();
+                const name = sItem.label || sItem.land || "Subtitle";
+                if (proxyBase && isEncryptedSubtitleUrl(url)) {
+                  subtitles.push({
+                    url: `${proxyBase}/api/subtitle.srt?url=${encodeURIComponent(url)}`,
+                    language,
+                    name
+                  });
+                } else {
                   subtitles.push({
                     url,
-                    language: (sItem.land || "en").toLowerCase(),
-                    name: sItem.label || sItem.land || "Subtitle",
+                    language,
+                    name,
                     headers: SUBTITLE_HEADERS
                   });
                 }
@@ -638,4 +678,18 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
     return streams;
   });
 }
-module.exports = { getStreams };
+function onSettings() {
+  return __async(this, null, function* () {
+    return [
+      { type: "header", label: "Subtitle Decryption" },
+      {
+        type: "text",
+        key: "subtitleProxyUrl",
+        label: "Subtitle Decrypt Proxy URL",
+        placeholder: "https://your-resolver.vercel.app",
+        description: "Optional Node/Vercel resolver URL (/api/subtitle.srt) to decrypt Kisskh .txt/.txt1/.txt2/.txt3 subtitles."
+      }
+    ];
+  });
+}
+module.exports = { getStreams, onSettings };
