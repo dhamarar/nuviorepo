@@ -1,6 +1,7 @@
-import { MAIN_URL, HEADERS } from './constants.js';
+import { MAIN_URL, HEADERS, SUBTITLE_HEADERS } from './constants.js';
 import { getKey } from './crypto.js';
 import { getTMDBDetails, findBestMatch, extractSeasonInfo } from './utils.js';
+import { processSubtitles } from './subtitles.js';
 
 async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
     let id = tmdbId;
@@ -189,24 +190,16 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
         const videoKkey = getKey(episodeId, false);
         const subKkey = getKey(episodeId, true);
 
-        // 6. Ambil subtitle multi-bahasa
-        const subtitles = [];
+        // 6. Ambil & dekripsi subtitle multi-bahasa
+        let subtitles = [];
         if (subKkey) {
             try {
                 const subUrl = `${MAIN_URL}/api/Sub/${episodeId}?kkey=${subKkey}`;
-                const subRes = await fetch(subUrl, { headers: HEADERS });
+                const subRes = await fetch(subUrl, { headers: SUBTITLE_HEADERS });
                 if (subRes.ok) {
                     const subList = await subRes.json();
                     if (Array.isArray(subList)) {
-                        for (const sItem of subList) {
-                            if (sItem.src) {
-                                subtitles.push({
-                                    url: sItem.src,
-                                    language: (sItem.land || "en").toLowerCase(),
-                                    name: sItem.label || sItem.land || "Subtitle"
-                                });
-                            }
-                        }
+                        subtitles = await processSubtitles(subList);
                     }
                 }
             } catch (subErr) {

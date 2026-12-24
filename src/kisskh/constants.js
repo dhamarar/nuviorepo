@@ -7,3 +7,10 @@ export const HEADERS = {
     "Referer": "https://kisskh.co/",
     "Accept": "application/json, text/plain, */*"
 };
+
+export const SUBTITLE_HEADERS = {
+    "User-Agent": HEADERS["User-Agent"],
+    "Referer": "https://kisskh.co/",
+    "Origin": "https://kisskh.co",
+    "Accept": "application/json, text/plain, */*"
+};
