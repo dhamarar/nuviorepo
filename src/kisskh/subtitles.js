@@ -1,5 +1,8 @@
 import CryptoJS from 'crypto-js';
 import { SUBTITLE_HEADERS } from './constants.js';
+import { normalizeSubtitleUrl } from './utils.js';
+
+export { normalizeSubtitleUrl };
 
 /**
  * Encrypted subtitle decryption and delivery helper for Kisskh.
@@ -31,23 +34,30 @@ export const SUBTITLE_KEY_CONFIG = {
     }
 };
 
-const PARSED_KEYS = {
-    txt: {
-        name: SUBTITLE_KEY_CONFIG.txt.name,
-        key: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt.key),
-        iv: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt.iv)
-    },
-    txt1: {
-        name: SUBTITLE_KEY_CONFIG.txt1.name,
-        key: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt1.key),
-        iv: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt1.iv)
-    },
-    other: {
-        name: SUBTITLE_KEY_CONFIG.other.name,
-        key: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.other.key),
-        iv: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.other.iv)
+let parsedKeysCache = null;
+
+function getParsedKeys() {
+    if (!parsedKeysCache) {
+        parsedKeysCache = {
+            txt: {
+                name: SUBTITLE_KEY_CONFIG.txt.name,
+                key: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt.key),
+                iv: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt.iv)
+            },
+            txt1: {
+                name: SUBTITLE_KEY_CONFIG.txt1.name,
+                key: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt1.key),
+                iv: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.txt1.iv)
+            },
+            other: {
+                name: SUBTITLE_KEY_CONFIG.other.name,
+                key: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.other.key),
+                iv: CryptoJS.enc.Utf8.parse(SUBTITLE_KEY_CONFIG.other.iv)
+            }
+        };
     }
-};
+    return parsedKeysCache;
+}
 
 const BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -120,14 +130,6 @@ export function getSubtitleCacheSize() {
     return subtitleCache.size;
 }
 
-export function normalizeSubtitleUrl(rawUrl) {
-    if (typeof rawUrl !== 'string') return '';
-    const trimmed = rawUrl.trim();
-    if (!trimmed) return '';
-    if (trimmed.startsWith('//')) return `https:${trimmed}`;
-    return trimmed;
-}
-
 export function getSubtitleExtension(rawUrl) {
     const normalized = normalizeSubtitleUrl(rawUrl);
     if (!normalized) return '';
@@ -158,10 +160,11 @@ export function isEncryptedSubtitleUrl(rawUrl) {
 }
 
 export function getKeyOrderForExtension(ext) {
+    const keys = getParsedKeys();
     const cleanExt = String(ext || '').toLowerCase();
-    if (cleanExt === 'txt') return [PARSED_KEYS.txt, PARSED_KEYS.txt1, PARSED_KEYS.other];
-    if (cleanExt === 'txt1') return [PARSED_KEYS.txt1, PARSED_KEYS.txt, PARSED_KEYS.other];
-    return [PARSED_KEYS.other, PARSED_KEYS.txt1, PARSED_KEYS.txt];
+    if (cleanExt === 'txt') return [keys.txt, keys.txt1, keys.other];
+    if (cleanExt === 'txt1') return [keys.txt1, keys.txt, keys.other];
+    return [keys.other, keys.txt1, keys.txt];
 }
 
 export function decodeBase64Strict(str) {

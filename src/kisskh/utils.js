@@ -1,5 +1,13 @@
 import { TMDB_BASE_URL, TMDB_API_KEY } from './constants.js';
 
+export function normalizeSubtitleUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('//')) return `https:${trimmed}`;
+    return trimmed;
+}
+
 export async function getTMDBDetails(tmdbId, mediaType, season = 1) {
     const isTv = mediaType === "tv" || mediaType === "series";
     const endpoint = isTv ? "tv" : "movie";

@@ -1,7 +1,6 @@
 import { MAIN_URL, HEADERS, SUBTITLE_HEADERS } from './constants.js';
 import { getKey } from './crypto.js';
-import { getTMDBDetails, findBestMatch, extractSeasonInfo } from './utils.js';
-import { processSubtitles } from './subtitles.js';
+import { getTMDBDetails, findBestMatch, extractSeasonInfo, normalizeSubtitleUrl } from './utils.js';
 
 async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
     let id = tmdbId;
@@ -190,16 +189,28 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
         const videoKkey = getKey(episodeId, false);
         const subKkey = getKey(episodeId, true);
 
-        // 6. Ambil & dekripsi subtitle multi-bahasa
-        let subtitles = [];
+        // 6. Ambil subtitle multi-bahasa
+        // Catatan: NuvioMobile/NuvioTV memuat subtitle eksternal melalui OkHttp (hanya http/https),
+        // sehingga data: URI tidak didukung di runtime plugin tanpa proxy HTTP eksternal.
+        const subtitles = [];
         if (subKkey) {
             try {
                 const subUrl = `${MAIN_URL}/api/Sub/${episodeId}?kkey=${subKkey}`;
-                const subRes = await fetch(subUrl, { headers: SUBTITLE_HEADERS });
+                const subRes = await fetch(subUrl, { headers: HEADERS });
                 if (subRes.ok) {
                     const subList = await subRes.json();
                     if (Array.isArray(subList)) {
-                        subtitles = await processSubtitles(subList);
+                        for (const sItem of subList) {
+                            const url = normalizeSubtitleUrl(sItem && sItem.src);
+                            if (url) {
+                                subtitles.push({
+                                    url: url,
+                                    language: (sItem.land || "en").toLowerCase(),
+                                    name: sItem.label || sItem.land || "Subtitle",
+                                    headers: SUBTITLE_HEADERS
+                                });
+                            }
+                        }
                     }
                 }
             } catch (subErr) {
