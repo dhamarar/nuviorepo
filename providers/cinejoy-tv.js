@@ -1,6 +1,6 @@
 /**
  * cinejoy-tv - Built from src/cinejoy-tv/
- * Generated: 2026-12-26T05:36:04.851Z
+ * Generated: 2026-12-26T05:56:11.545Z
  */
 var __defProp = Object.defineProperty;
 var __defProps = Object.defineProperties;
@@ -371,6 +371,15 @@ function scoreSubtitleVote(tally) {
   const down = Number(tally.down) || 0;
   return (up + 2) / (up + down + 4);
 }
+function formatVoteSuffix(tally) {
+  if (!tally || typeof tally !== "object")
+    return "";
+  const up = Number(tally.up) || 0;
+  const down = Number(tally.down) || 0;
+  if (up === 0 && down === 0)
+    return "";
+  return ` (+${up}/-${down})`;
+}
 function fetchSubtitleVotes(host, tmdbId, isTv, season, episode, headers) {
   return __async(this, null, function* () {
     const path = isTv ? `/votes/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season || 1)}/${encodeURIComponent(episode || 1)}` : `/votes/movie/${encodeURIComponent(tmdbId)}`;
@@ -432,12 +441,14 @@ function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, maxPerLang = 
           const baseName = getLanguageDisplayName(langCode);
           const display = String(item.display || item.label || "");
           const isHi = /[\._\- ](hi|sdh|cc)[\._\- ]|\b(hi|sdh|cc)\.srt$/i.test(display);
+          const voteSuffix = votes && (item == null ? void 0 : item.voteRef) ? formatVoteSuffix(votes[item.voteRef]) : "";
           let trackName = baseName;
           if (isHi) {
             trackName = `${baseName} [CC]`;
           } else if (currentCount > 0) {
             trackName = `${baseName} #${currentCount + 1}`;
           }
+          trackName += voteSuffix;
           subtitles.push({
             url: subUrl,
             language: langCode,
@@ -1440,7 +1451,7 @@ function normalizeCaptionTrack(sub, fallbackHeaders) {
   const langCode = normalizeLanguageCode(rawLang);
   const rawName = String(sub.name || sub.label || "").trim();
   const isBareCode = !rawName || /^(subtitle|sub|[a-z]{2,3}(?:-[a-z]{2})?)$/i.test(rawName);
-  const displayName = isBareCode ? getLanguageDisplayName(langCode) : rawName;
+  const displayName = isBareCode ? `${getLanguageDisplayName(langCode)} [Server]` : rawName;
   const headers = sub.headers && typeof sub.headers === "object" ? sub.headers : fallbackHeaders;
   return __spreadValues(__spreadProps(__spreadValues({}, sub), {
     url: sub.url,

@@ -10,7 +10,7 @@ function normalizeCaptionTrack(sub, fallbackHeaders) {
     const langCode = normalizeLanguageCode(rawLang);
     const rawName = String(sub.name || sub.label || '').trim();
     const isBareCode = !rawName || /^(subtitle|sub|[a-z]{2,3}(?:-[a-z]{2})?)$/i.test(rawName);
-    const displayName = isBareCode ? getLanguageDisplayName(langCode) : rawName;
+    const displayName = isBareCode ? `${getLanguageDisplayName(langCode)} [Server]` : rawName;
     const headers = sub.headers && typeof sub.headers === 'object' ? sub.headers : fallbackHeaders;
 
     return {

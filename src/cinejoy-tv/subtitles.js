@@ -49,6 +49,14 @@ function scoreSubtitleVote(tally) {
     return (up + 2) / (up + down + 4);
 }
 
+function formatVoteSuffix(tally) {
+    if (!tally || typeof tally !== 'object') return '';
+    const up = Number(tally.up) || 0;
+    const down = Number(tally.down) || 0;
+    if (up === 0 && down === 0) return '';
+    return ` (+${up}/-${down})`;
+}
+
 async function fetchSubtitleVotes(host, tmdbId, isTv, season, episode, headers) {
     const path = isTv
         ? `/votes/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season || 1)}/${encodeURIComponent(episode || 1)}`
@@ -133,12 +141,14 @@ export async function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, 
                 const display = String(item.display || item.label || '');
                 const isHi = /[\._\- ](hi|sdh|cc)[\._\- ]|\b(hi|sdh|cc)\.srt$/i.test(display);
 
+                const voteSuffix = votes && item?.voteRef ? formatVoteSuffix(votes[item.voteRef]) : '';
                 let trackName = baseName;
                 if (isHi) {
                     trackName = `${baseName} [CC]`;
                 } else if (currentCount > 0) {
                     trackName = `${baseName} #${currentCount + 1}`;
                 }
+                trackName += voteSuffix;
 
                 subtitles.push({
                     url: subUrl,
