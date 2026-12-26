@@ -1,6 +1,6 @@
 /**
  * cinejoy-tv - Built from src/cinejoy-tv/
- * Generated: 2026-10-14T03:32:49.069Z
+ * Generated: 2026-12-26T05:36:04.851Z
  */
 var __defProp = Object.defineProperty;
 var __defProps = Object.defineProperties;
@@ -83,7 +83,7 @@ var CANDIDATE_API_HOSTS = [
 ];
 var TMDB_BASE_URL = "https://api.themoviedb.org/3";
 var TMDB_API_KEY = "8476a7ab80ad76f0936744df0430e67c";
-var FALLBACK_SERVERS = ["Nebula", "Lisbon", "Scout", "Riga", "Solara", "Athens"];
+var FALLBACK_SERVERS = ["Light", "Nebula", "Solara", "Polaris"];
 var ENC_DEC_API = "https://enc-dec.app/api/enc-cinejoy";
 var DEFAULT_SUBTITLES_HOST = "https://subs.wing.st";
 var CANDIDATE_SUBTITLES_HOSTS = [
@@ -290,12 +290,6 @@ function getActiveServers() {
                 seen.add(name.toLowerCase());
               }
             }
-            for (const fallback of FALLBACK_SERVERS) {
-              if (!seen.has(fallback.toLowerCase())) {
-                validServers.push(fallback);
-                seen.add(fallback.toLowerCase());
-              }
-            }
             if (validServers.length > 0)
               return { host: cachedApiHost, servers: validServers };
           }
@@ -370,6 +364,23 @@ function fetchJson(_0) {
   });
 }
 var cachedSubtitlesHost = DEFAULT_SUBTITLES_HOST;
+function scoreSubtitleVote(tally) {
+  if (!tally || typeof tally !== "object")
+    return 0.5;
+  const up = Number(tally.up) || 0;
+  const down = Number(tally.down) || 0;
+  return (up + 2) / (up + down + 4);
+}
+function fetchSubtitleVotes(host, tmdbId, isTv, season, episode, headers) {
+  return __async(this, null, function* () {
+    const path = isTv ? `/votes/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season || 1)}/${encodeURIComponent(episode || 1)}` : `/votes/movie/${encodeURIComponent(tmdbId)}`;
+    const result = yield fetchJson(`${host}${path}`, { headers });
+    if (!result.ok || !result.data)
+      return null;
+    const votes = result.data.votes;
+    return votes && typeof votes === "object" ? votes : null;
+  });
+}
 function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, maxPerLang = 3) {
   return __async(this, null, function* () {
     var _a, _b;
@@ -378,6 +389,12 @@ function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, maxPerLang = 
       return subtitles;
     const isTv = mediaType === "tv" || mediaType === "series";
     const hosts = [cachedSubtitlesHost, ...CANDIDATE_SUBTITLES_HOSTS.filter((h) => h !== cachedSubtitlesHost)];
+    const apiHeaders = {
+      "Accept": "application/json",
+      "Origin": DEFAULT_DOMAIN,
+      "Referer": `${DEFAULT_DOMAIN}/`,
+      "User-Agent": HEADERS["User-Agent"]
+    };
     for (const host of hosts) {
       try {
         const type = isTv ? "tv" : "movie";
@@ -385,19 +402,20 @@ function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, maxPerLang = 
         if (isTv) {
           url += `&season=${encodeURIComponent(season || 1)}&episode=${encodeURIComponent(episode || 1)}`;
         }
-        const result = yield fetchJson(url, {
-          headers: {
-            "Accept": "application/json",
-            "Origin": DEFAULT_DOMAIN,
-            "Referer": `${DEFAULT_DOMAIN}/`,
-            "User-Agent": HEADERS["User-Agent"]
-          }
-        });
+        const [result, votes] = yield Promise.all([
+          fetchJson(url, { headers: apiHeaders }),
+          fetchSubtitleVotes(host, tmdbId, isTv, season, episode, apiHeaders)
+        ]);
         if (!result.ok || !result.data)
           continue;
-        const list = Array.isArray(result.data) ? result.data : Array.isArray((_a = result.data) == null ? void 0 : _a.subtitles) ? result.data.subtitles : Array.isArray((_b = result.data) == null ? void 0 : _b.data) ? result.data.data : [];
-        if (list.length === 0)
+        const rawList = Array.isArray(result.data) ? result.data : Array.isArray((_a = result.data) == null ? void 0 : _a.subtitles) ? result.data.subtitles : Array.isArray((_b = result.data) == null ? void 0 : _b.data) ? result.data.data : [];
+        if (rawList.length === 0)
           continue;
+        const list = votes && rawList.some((item) => typeof (item == null ? void 0 : item.voteRef) === "string" && item.voteRef) ? rawList.map((item, index) => ({
+          item,
+          index,
+          score: (item == null ? void 0 : item.voteRef) ? scoreSubtitleVote(votes[item.voteRef]) : 0.5
+        })).sort((a, b) => b.score - a.score || a.index - b.index).map((entry) => entry.item) : rawList;
         cachedSubtitlesHost = host;
         const langCount = {};
         for (const item of list) {
@@ -1415,6 +1433,39 @@ function seal(path, payloadJson, serverInfo) {
 }
 
 // src/cinejoy-tv/index.js
+function normalizeCaptionTrack(sub, fallbackHeaders) {
+  if (!sub || !sub.url || typeof sub.url !== "string")
+    return null;
+  const rawLang = sub.language || sub.lang || sub.id || "en";
+  const langCode = normalizeLanguageCode(rawLang);
+  const rawName = String(sub.name || sub.label || "").trim();
+  const isBareCode = !rawName || /^(subtitle|sub|[a-z]{2,3}(?:-[a-z]{2})?)$/i.test(rawName);
+  const displayName = isBareCode ? getLanguageDisplayName(langCode) : rawName;
+  const headers = sub.headers && typeof sub.headers === "object" ? sub.headers : fallbackHeaders;
+  return __spreadValues(__spreadProps(__spreadValues({}, sub), {
+    url: sub.url,
+    language: langCode,
+    name: displayName
+  }), headers ? { headers } : {});
+}
+function mergeStreamSubtitles(embeddedSubs, baseSubs, fallbackHeaders) {
+  const merged = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const sub of embeddedSubs || []) {
+    const normalized = normalizeCaptionTrack(sub, fallbackHeaders);
+    if (normalized && !seen.has(normalized.url)) {
+      seen.add(normalized.url);
+      merged.push(normalized);
+    }
+  }
+  for (const sub of baseSubs || []) {
+    if (sub && sub.url && !seen.has(sub.url)) {
+      seen.add(sub.url);
+      merged.push(sub);
+    }
+  }
+  return merged;
+}
 function parseHlsVariants(masterText, baseUrl) {
   const lines = masterText.split("\n");
   const variants = [];
@@ -1569,33 +1620,14 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
                 if (Array.isArray(rJson == null ? void 0 : rJson.streams) && rJson.streams.length > 0) {
                   const list = relabelResolverStreams(rJson.streams, serverDisplayName, customResolver);
                   for (const st of list) {
-                    const sSubs = [...combinedSubtitles];
-                    const existing = new Set(sSubs.map((s2) => s2.url));
-                    for (const sub of st.subtitles || []) {
-                      if (sub && sub.url && !existing.has(sub.url)) {
-                        existing.add(sub.url);
-                        sSubs.unshift(sub);
-                      }
-                    }
-                    st.subtitles = sSubs;
+                    st.subtitles = mergeStreamSubtitles(st.subtitles, combinedSubtitles, streamHeaders);
                   }
                   return list;
                 }
                 const rRawStreams = ((_a = rJson == null ? void 0 : rJson.data) == null ? void 0 : _a.stream) || [];
                 const parsedFromResolver = [];
                 for (const item of rRawStreams) {
-                  const sSubs = [...combinedSubtitles];
-                  const sSubsSeen = new Set(sSubs.map((s2) => s2.url));
-                  for (const c of item.captions || []) {
-                    if (c.url && !sSubsSeen.has(c.url)) {
-                      sSubsSeen.add(c.url);
-                      sSubs.unshift({
-                        url: c.url,
-                        language: (c.language || c.id || "en").toLowerCase(),
-                        name: c.language || c.id || "Subtitle"
-                      });
-                    }
-                  }
+                  const sSubs = mergeStreamSubtitles(item.captions, combinedSubtitles, streamHeaders);
                   if (item.type === "hls" && item.playlist) {
                     try {
                       const m3u8Res = yield fetch(item.playlist, { headers: streamHeaders });
@@ -1688,18 +1720,7 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
             const type2 = item.type;
             const playlist = item.playlist;
             const captions = item.captions || [];
-            const serverSubs = [...combinedSubtitles];
-            const serverSubsSeen = new Set(serverSubs.map((s2) => s2.url));
-            for (const c of captions) {
-              if (c.url && !serverSubsSeen.has(c.url)) {
-                serverSubsSeen.add(c.url);
-                serverSubs.unshift({
-                  url: c.url,
-                  language: (c.language || c.id || "en").toLowerCase(),
-                  name: c.language || c.id || "Subtitle"
-                });
-              }
-            }
+            const serverSubs = mergeStreamSubtitles(captions, combinedSubtitles, streamHeaders);
             if (type2 === "hls" && playlist) {
               try {
                 const m3u8Res = yield fetch(playlist, { headers: streamHeaders });

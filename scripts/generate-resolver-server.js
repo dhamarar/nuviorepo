@@ -851,7 +851,8 @@ async function handleRequest(req, res) {
                 const subtitles = captions.map(c => ({
                     url: c.url,
                     language: (c.language || c.id || "en").toLowerCase(),
-                    name: c.language || c.id || "Subtitle"
+                    name: c.language || c.id || "Subtitle",
+                    headers: streamHeaders
                 })).filter(s => !!s.url);
 
                 if (item.type === "hls" && item.playlist) {

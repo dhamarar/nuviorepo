@@ -1,6 +1,6 @@
 {
   "name": "Nuvio Repo",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "scrapers": [
     {
       "id": "movy",
@@ -31,7 +31,7 @@
       "id": "cinejoy",
       "name": "Cinejoy",
       "description": "Cinejoy streaming provider with multi-server support and multi-language subtitles",
-      "version": "2.7.0",
+      "version": "2.7.1",
       "author": "Nuvio Team",
       "supportedTypes": [
         "movie",
@@ -53,7 +53,7 @@
       "id": "cinejoy-tv",
       "name": "Cinejoy-TV",
       "description": "Cinejoy streaming provider for TV with hardcoded worker resolver (cinejoy-phi.vercel.app)",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "author": "Nuvio Team",
       "supportedTypes": [
         "movie",

@@ -72,12 +72,6 @@ export async function getActiveServers(domain = DEFAULT_DOMAIN) {
                             seen.add(name.toLowerCase());
                         }
                     }
-                    for (const fallback of FALLBACK_SERVERS) {
-                        if (!seen.has(fallback.toLowerCase())) {
-                            validServers.push(fallback);
-                            seen.add(fallback.toLowerCase());
-                        }
-                    }
                     if (validServers.length > 0) return { host: cachedApiHost, servers: validServers };
                 }
             }

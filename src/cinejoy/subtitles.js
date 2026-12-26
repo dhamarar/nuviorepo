@@ -42,9 +42,27 @@ async function fetchJson(url, options = {}) {
 
 let cachedSubtitlesHost = DEFAULT_SUBTITLES_HOST;
 
+function scoreSubtitleVote(tally) {
+    if (!tally || typeof tally !== 'object') return 0.5;
+    const up = Number(tally.up) || 0;
+    const down = Number(tally.down) || 0;
+    return (up + 2) / (up + down + 4);
+}
+
+async function fetchSubtitleVotes(host, tmdbId, isTv, season, episode, headers) {
+    const path = isTv
+        ? `/votes/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season || 1)}/${encodeURIComponent(episode || 1)}`
+        : `/votes/movie/${encodeURIComponent(tmdbId)}`;
+    const result = await fetchJson(`${host}${path}`, { headers });
+    if (!result.ok || !result.data) return null;
+    const votes = result.data.votes;
+    return votes && typeof votes === 'object' ? votes : null;
+}
+
 /**
  * Official Cinejoy / Wing subtitle API.
- * This is the exact service used by the web frontend on cinejoy.pk
+ * Matches the web frontend on cinejoy.pk by fetching vote tallies and sorting
+ * subtitles descending by score = (up + 2) / (up + down + 4) (tie-break: original order).
  */
 export async function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, maxPerLang = 3) {
     const subtitles = [];
@@ -52,6 +70,12 @@ export async function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, 
 
     const isTv = mediaType === 'tv' || mediaType === 'series';
     const hosts = [cachedSubtitlesHost, ...CANDIDATE_SUBTITLES_HOSTS.filter(h => h !== cachedSubtitlesHost)];
+    const apiHeaders = {
+        'Accept': 'application/json',
+        'Origin': DEFAULT_DOMAIN,
+        'Referer': `${DEFAULT_DOMAIN}/`,
+        'User-Agent': HEADERS['User-Agent']
+    };
 
     for (const host of hosts) {
         try {
@@ -61,18 +85,14 @@ export async function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, 
                 url += `&season=${encodeURIComponent(season || 1)}&episode=${encodeURIComponent(episode || 1)}`;
             }
 
-            const result = await fetchJson(url, {
-                headers: {
-                    'Accept': 'application/json',
-                    'Origin': DEFAULT_DOMAIN,
-                    'Referer': `${DEFAULT_DOMAIN}/`,
-                    'User-Agent': HEADERS['User-Agent']
-                }
-            });
+            const [result, votes] = await Promise.all([
+                fetchJson(url, { headers: apiHeaders }),
+                fetchSubtitleVotes(host, tmdbId, isTv, season, episode, apiHeaders)
+            ]);
 
             if (!result.ok || !result.data) continue;
 
-            const list = Array.isArray(result.data)
+            const rawList = Array.isArray(result.data)
                 ? result.data
                 : Array.isArray(result.data?.subtitles)
                 ? result.data.subtitles
@@ -80,7 +100,18 @@ export async function fetchCinejoySubtitles(tmdbId, mediaType, season, episode, 
                 ? result.data.data
                 : [];
 
-            if (list.length === 0) continue;
+            if (rawList.length === 0) continue;
+
+            const list = votes && rawList.some(item => typeof item?.voteRef === 'string' && item.voteRef)
+                ? rawList
+                    .map((item, index) => ({
+                        item,
+                        index,
+                        score: item?.voteRef ? scoreSubtitleVote(votes[item.voteRef]) : 0.5
+                    }))
+                    .sort((a, b) => (b.score - a.score) || (a.index - b.index))
+                    .map(entry => entry.item)
+                : rawList;
 
             cachedSubtitlesHost = host;
             const langCount = {};

@@ -1,8 +1,48 @@
 import { resolveDomain, getActiveServers, getTmdbDetails } from './utils.js';
-import { fetchAllSubtitles } from './subtitles.js';
+import { fetchAllSubtitles, normalizeLanguageCode, getLanguageDisplayName } from './subtitles.js';
 import { seal } from './wasm.js';
 import { decrypt } from './crypto.js';
 import { HEADERS } from './constants.js';
+
+function normalizeCaptionTrack(sub, fallbackHeaders) {
+    if (!sub || !sub.url || typeof sub.url !== 'string') return null;
+    const rawLang = sub.language || sub.lang || sub.id || 'en';
+    const langCode = normalizeLanguageCode(rawLang);
+    const rawName = String(sub.name || sub.label || '').trim();
+    const isBareCode = !rawName || /^(subtitle|sub|[a-z]{2,3}(?:-[a-z]{2})?)$/i.test(rawName);
+    const displayName = isBareCode ? getLanguageDisplayName(langCode) : rawName;
+    const headers = sub.headers && typeof sub.headers === 'object' ? sub.headers : fallbackHeaders;
+
+    return {
+        ...sub,
+        url: sub.url,
+        language: langCode,
+        name: displayName,
+        ...(headers ? { headers } : {})
+    };
+}
+
+function mergeStreamSubtitles(embeddedSubs, baseSubs, fallbackHeaders) {
+    const merged = [];
+    const seen = new Set();
+
+    for (const sub of (embeddedSubs || [])) {
+        const normalized = normalizeCaptionTrack(sub, fallbackHeaders);
+        if (normalized && !seen.has(normalized.url)) {
+            seen.add(normalized.url);
+            merged.push(normalized);
+        }
+    }
+
+    for (const sub of (baseSubs || [])) {
+        if (sub && sub.url && !seen.has(sub.url)) {
+            seen.add(sub.url);
+            merged.push(sub);
+        }
+    }
+
+    return merged;
+}
 
 function parseHlsVariants(masterText, baseUrl) {
     const lines = masterText.split("\n");
@@ -204,15 +244,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                             if (Array.isArray(rJson?.streams) && rJson.streams.length > 0) {
                                 const list = relabelResolverStreams(rJson.streams, serverDisplayName, customResolver);
                                 for (const st of list) {
-                                    const sSubs = [...combinedSubtitles];
-                                    const existing = new Set(sSubs.map(s => s.url));
-                                    for (const sub of (st.subtitles || [])) {
-                                        if (sub && sub.url && !existing.has(sub.url)) {
-                                            existing.add(sub.url);
-                                            sSubs.unshift(sub);
-                                        }
-                                    }
-                                    st.subtitles = sSubs;
+                                    st.subtitles = mergeStreamSubtitles(st.subtitles, combinedSubtitles, streamHeaders);
                                 }
                                 return list;
                             }
@@ -221,18 +253,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                             const rRawStreams = rJson?.data?.stream || [];
                             const parsedFromResolver = [];
                             for (const item of rRawStreams) {
-                                const sSubs = [...combinedSubtitles];
-                                const sSubsSeen = new Set(sSubs.map(s => s.url));
-                                for (const c of (item.captions || [])) {
-                                    if (c.url && !sSubsSeen.has(c.url)) {
-                                        sSubsSeen.add(c.url);
-                                        sSubs.unshift({
-                                            url: c.url,
-                                            language: (c.language || c.id || "en").toLowerCase(),
-                                            name: c.language || c.id || "Subtitle"
-                                        });
-                                    }
-                                }
+                                const sSubs = mergeStreamSubtitles(item.captions, combinedSubtitles, streamHeaders);
 
                                 if (item.type === 'hls' && item.playlist) {
                                     try {
@@ -344,18 +365,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                     const playlist = item.playlist;
                     const captions = item.captions || [];
 
-                    const serverSubs = [...combinedSubtitles];
-                    const serverSubsSeen = new Set(serverSubs.map(s => s.url));
-                    for (const c of captions) {
-                        if (c.url && !serverSubsSeen.has(c.url)) {
-                            serverSubsSeen.add(c.url);
-                            serverSubs.unshift({
-                                url: c.url,
-                                language: (c.language || c.id || "en").toLowerCase(),
-                                name: c.language || c.id || "Subtitle"
-                            });
-                        }
-                    }
+                    const serverSubs = mergeStreamSubtitles(captions, combinedSubtitles, streamHeaders);
 
                     if (type === "hls" && playlist) {
                         try {
