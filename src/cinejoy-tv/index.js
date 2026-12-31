@@ -1,4 +1,4 @@
-import { resolveDomain, getActiveServers, getTmdbDetails } from './utils.js';
+import { resolveDomain, getActiveServers, getTmdbDetails, resolveTmdbId } from './utils.js';
 import { fetchAllSubtitles, normalizeLanguageCode, getLanguageDisplayName } from './subtitles.js';
 import { seal } from './wasm.js';
 import { decrypt } from './crypto.js';
@@ -133,22 +133,42 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
 
     // Handle object argument if Nuvio passes an options object
     if (typeof tmdbId === 'object' && tmdbId !== null) {
-        id = tmdbId.tmdbId || tmdbId.id || tmdbId.tmdb;
+        id = tmdbId.tmdbId || tmdbId.id || tmdbId.tmdb || tmdbId.imdbId;
         type = tmdbId.mediaType || tmdbId.type || type || "movie";
         s = tmdbId.season || season || 1;
         ep = tmdbId.episode || episode || 1;
     }
 
-    const cleanTmdb = String(id || "").trim();
-    if (!cleanTmdb || cleanTmdb === "[object Object]") {
+    let rawId = String(id || "").trim();
+    if (!rawId || rawId === "[object Object]") {
         console.warn("[Cinejoy-TV] Invalid TMDB ID provided:", tmdbId);
         return [];
+    }
+
+    let inputImdbId = "";
+    const imdbPartsMatch = rawId.match(/^(tt\d+)(?::(\d+):(\d+))?$/i);
+    if (imdbPartsMatch) {
+        inputImdbId = imdbPartsMatch[1];
+        rawId = inputImdbId;
+        if (imdbPartsMatch[2]) s = imdbPartsMatch[2];
+        if (imdbPartsMatch[3]) ep = imdbPartsMatch[3];
     }
 
     const cleanMediaType = String(type || "movie").toLowerCase().trim();
     const isTv = cleanMediaType === "tv" || cleanMediaType === "series";
     const cleanSeason = Number(s) || 1;
     const cleanEpisode = Number(ep) || 1;
+
+    let cleanTmdb = rawId;
+    if (inputImdbId) {
+        const resolvedId = await resolveTmdbId(inputImdbId, isTv ? "tv" : "movie");
+        if (!resolvedId) {
+            console.warn(`[Cinejoy-TV] Failed to convert IMDb ID ${inputImdbId} to TMDB ID`);
+            return [];
+        }
+        console.log(`[Cinejoy-TV] Converted IMDb ID ${inputImdbId} -> TMDB ID ${resolvedId}`);
+        cleanTmdb = resolvedId;
+    }
 
     console.log(`[Cinejoy-TV] Fetching streams for TMDB: ${cleanTmdb}, Type: ${isTv ? "tv" : "movie"}, S: ${cleanSeason}, E: ${cleanEpisode}`);
     const streams = [];
@@ -173,10 +193,11 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
         const tmdbInfoPromise = getTmdbDetails(cleanTmdb, isTv ? "tv" : "movie");
 
         const [domain, tmdbInfo] = await Promise.all([domainPromise, tmdbInfoPromise]);
+        const effectiveImdbId = tmdbInfo?.imdbId || inputImdbId;
 
         // Step 2: Discover active servers and fetch subtitles concurrently
         const serversPromise = getActiveServers(domain);
-        const subsPromise = fetchAllSubtitles(cleanTmdb, isTv ? "tv" : "movie", cleanSeason, cleanEpisode, tmdbInfo?.imdbId, maxPerLang);
+        const subsPromise = fetchAllSubtitles(cleanTmdb, isTv ? "tv" : "movie", cleanSeason, cleanEpisode, effectiveImdbId, maxPerLang);
 
         const [{ host: apiHost, servers }, combinedSubtitles] = await Promise.all([
             serversPromise,
@@ -199,7 +220,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                 // Option A: Custom resolver (hardcoded worker)
                 if (customResolver) {
                     try {
-                        const targetUrl = `${customResolver}/api/stream?tmdb=${cleanTmdb}&type=${isTv ? 'series' : 'movie'}&server=${encodeURIComponent(server)}&season=${cleanSeason}&episode=${cleanEpisode}&imdb=${encodeURIComponent(tmdbInfo?.imdbId || '')}&title=${encodeURIComponent(tmdbInfo?.title || '')}&year=${encodeURIComponent(tmdbInfo?.year || '')}`;
+                        const targetUrl = `${customResolver}/api/stream?tmdb=${cleanTmdb}&type=${isTv ? 'series' : 'movie'}&server=${encodeURIComponent(server)}&season=${cleanSeason}&episode=${cleanEpisode}&imdb=${encodeURIComponent(effectiveImdbId)}&title=${encodeURIComponent(tmdbInfo?.title || '')}&year=${encodeURIComponent(tmdbInfo?.year || '')}`;
                         const rRes = await fetch(targetUrl, {
                             headers: { "User-Agent": HEADERS["User-Agent"] }
                         });
@@ -267,13 +288,13 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                         tmdb: cleanTmdb,
                         season: String(cleanSeason),
                         episode: String(cleanEpisode),
-                        ...(tmdbInfo?.imdbId ? { imdb: tmdbInfo.imdbId } : {}),
+                        ...(effectiveImdbId ? { imdb: effectiveImdbId } : {}),
                         ...(tmdbInfo?.title ? { title: tmdbInfo.title } : {}),
                         ...(tmdbInfo?.year ? { year: String(tmdbInfo.year) } : {})
                       }
                     : {
                         tmdb: cleanTmdb,
-                        ...(tmdbInfo?.imdbId ? { imdb: tmdbInfo.imdbId } : {}),
+                        ...(effectiveImdbId ? { imdb: effectiveImdbId } : {}),
                         ...(tmdbInfo?.title ? { title: tmdbInfo.title } : {}),
                         ...(tmdbInfo?.year ? { year: String(tmdbInfo.year) } : {})
                       };
@@ -286,7 +307,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
                     episode: cleanEpisode,
                     title: tmdbInfo?.title || "",
                     year: tmdbInfo?.year || "",
-                    imdbId: tmdbInfo?.imdbId || ""
+                    imdbId: effectiveImdbId
                 };
 
                 const sealed = await seal(path, payloadObj, serverInfo);

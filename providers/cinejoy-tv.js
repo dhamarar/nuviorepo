@@ -1,6 +1,6 @@
 /**
  * cinejoy-tv - Built from src/cinejoy-tv/
- * Generated: 2026-12-26T05:56:11.545Z
+ * Generated: 2026-12-31T05:27:33.299Z
  */
 var __defProp = Object.defineProperty;
 var __defProps = Object.defineProperties;
@@ -225,7 +225,7 @@ var ISO_639_2_TO_1 = {
   slv: "sl",
   urd: "ur",
   tam: "ta",
-  te: "te",
+  tel: "te",
   mar: "mr",
   pan: "pa"
 };
@@ -322,6 +322,35 @@ function getTmdbDetails(tmdbId, mediaType = "movie") {
       return { title, year, imdbId };
     } catch (e) {
       console.warn("[Cinejoy-TV] TMDB metadata fetch error:", e.message);
+      return null;
+    }
+  });
+}
+function resolveTmdbId(imdbId, mediaType = "movie") {
+  return __async(this, null, function* () {
+    var _a, _b, _c;
+    const cleanImdb = String(imdbId || "").trim();
+    if (!/^tt\d+$/i.test(cleanImdb))
+      return null;
+    try {
+      const type = mediaType === "tv" || mediaType === "series" ? "tv" : "movie";
+      const url = `${TMDB_BASE_URL}/find/${encodeURIComponent(cleanImdb)}?api_key=${TMDB_API_KEY}&external_source=imdb_id`;
+      const res = yield fetch(url, {
+        headers: {
+          "Accept": "application/json",
+          "User-Agent": HEADERS["User-Agent"]
+        }
+      });
+      if (!res.ok)
+        return null;
+      const data = yield res.json();
+      const tvHit = Array.isArray(data.tv_results) && ((_a = data.tv_results[0]) == null ? void 0 : _a.id);
+      const movieHit = Array.isArray(data.movie_results) && ((_b = data.movie_results[0]) == null ? void 0 : _b.id);
+      const epShowHit = Array.isArray(data.tv_episode_results) && ((_c = data.tv_episode_results[0]) == null ? void 0 : _c.show_id);
+      const resolved = type === "tv" ? tvHit || epShowHit || movieHit : movieHit || tvHit || epShowHit;
+      return resolved ? String(resolved) : null;
+    } catch (e) {
+      console.warn("[Cinejoy-TV] IMDb-to-TMDB conversion error:", e.message);
       return null;
     }
   });
@@ -1571,20 +1600,40 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
     let s = season;
     let ep = episode;
     if (typeof tmdbId === "object" && tmdbId !== null) {
-      id = tmdbId.tmdbId || tmdbId.id || tmdbId.tmdb;
+      id = tmdbId.tmdbId || tmdbId.id || tmdbId.tmdb || tmdbId.imdbId;
       type = tmdbId.mediaType || tmdbId.type || type || "movie";
       s = tmdbId.season || season || 1;
       ep = tmdbId.episode || episode || 1;
     }
-    const cleanTmdb = String(id || "").trim();
-    if (!cleanTmdb || cleanTmdb === "[object Object]") {
+    let rawId = String(id || "").trim();
+    if (!rawId || rawId === "[object Object]") {
       console.warn("[Cinejoy-TV] Invalid TMDB ID provided:", tmdbId);
       return [];
+    }
+    let inputImdbId = "";
+    const imdbPartsMatch = rawId.match(/^(tt\d+)(?::(\d+):(\d+))?$/i);
+    if (imdbPartsMatch) {
+      inputImdbId = imdbPartsMatch[1];
+      rawId = inputImdbId;
+      if (imdbPartsMatch[2])
+        s = imdbPartsMatch[2];
+      if (imdbPartsMatch[3])
+        ep = imdbPartsMatch[3];
     }
     const cleanMediaType = String(type || "movie").toLowerCase().trim();
     const isTv = cleanMediaType === "tv" || cleanMediaType === "series";
     const cleanSeason = Number(s) || 1;
     const cleanEpisode = Number(ep) || 1;
+    let cleanTmdb = rawId;
+    if (inputImdbId) {
+      const resolvedId = yield resolveTmdbId(inputImdbId, isTv ? "tv" : "movie");
+      if (!resolvedId) {
+        console.warn(`[Cinejoy-TV] Failed to convert IMDb ID ${inputImdbId} to TMDB ID`);
+        return [];
+      }
+      console.log(`[Cinejoy-TV] Converted IMDb ID ${inputImdbId} -> TMDB ID ${resolvedId}`);
+      cleanTmdb = resolvedId;
+    }
     console.log(`[Cinejoy-TV] Fetching streams for TMDB: ${cleanTmdb}, Type: ${isTv ? "tv" : "movie"}, S: ${cleanSeason}, E: ${cleanEpisode}`);
     const streams = [];
     const settings = globalThis.SCRAPER_SETTINGS || {};
@@ -1603,8 +1652,9 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
       const domainPromise = resolveDomain();
       const tmdbInfoPromise = getTmdbDetails(cleanTmdb, isTv ? "tv" : "movie");
       const [domain, tmdbInfo] = yield Promise.all([domainPromise, tmdbInfoPromise]);
+      const effectiveImdbId = (tmdbInfo == null ? void 0 : tmdbInfo.imdbId) || inputImdbId;
       const serversPromise = getActiveServers(domain);
-      const subsPromise = fetchAllSubtitles(cleanTmdb, isTv ? "tv" : "movie", cleanSeason, cleanEpisode, tmdbInfo == null ? void 0 : tmdbInfo.imdbId, maxPerLang);
+      const subsPromise = fetchAllSubtitles(cleanTmdb, isTv ? "tv" : "movie", cleanSeason, cleanEpisode, effectiveImdbId, maxPerLang);
       const [{ host: apiHost, servers }, combinedSubtitles] = yield Promise.all([
         serversPromise,
         subsPromise
@@ -1622,7 +1672,7 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
           const serverDisplayName = server.charAt(0).toUpperCase() + server.slice(1);
           if (customResolver) {
             try {
-              const targetUrl = `${customResolver}/api/stream?tmdb=${cleanTmdb}&type=${isTv ? "series" : "movie"}&server=${encodeURIComponent(server)}&season=${cleanSeason}&episode=${cleanEpisode}&imdb=${encodeURIComponent((tmdbInfo == null ? void 0 : tmdbInfo.imdbId) || "")}&title=${encodeURIComponent((tmdbInfo == null ? void 0 : tmdbInfo.title) || "")}&year=${encodeURIComponent((tmdbInfo == null ? void 0 : tmdbInfo.year) || "")}`;
+              const targetUrl = `${customResolver}/api/stream?tmdb=${cleanTmdb}&type=${isTv ? "series" : "movie"}&server=${encodeURIComponent(server)}&season=${cleanSeason}&episode=${cleanEpisode}&imdb=${encodeURIComponent(effectiveImdbId)}&title=${encodeURIComponent((tmdbInfo == null ? void 0 : tmdbInfo.title) || "")}&year=${encodeURIComponent((tmdbInfo == null ? void 0 : tmdbInfo.year) || "")}`;
               const rRes = yield fetch(targetUrl, {
                 headers: { "User-Agent": HEADERS["User-Agent"] }
               });
@@ -1684,9 +1734,9 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
             tmdb: cleanTmdb,
             season: String(cleanSeason),
             episode: String(cleanEpisode)
-          }, (tmdbInfo == null ? void 0 : tmdbInfo.imdbId) ? { imdb: tmdbInfo.imdbId } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.title) ? { title: tmdbInfo.title } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.year) ? { year: String(tmdbInfo.year) } : {}) : __spreadValues(__spreadValues(__spreadValues({
+          }, effectiveImdbId ? { imdb: effectiveImdbId } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.title) ? { title: tmdbInfo.title } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.year) ? { year: String(tmdbInfo.year) } : {}) : __spreadValues(__spreadValues(__spreadValues({
             tmdb: cleanTmdb
-          }, (tmdbInfo == null ? void 0 : tmdbInfo.imdbId) ? { imdb: tmdbInfo.imdbId } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.title) ? { title: tmdbInfo.title } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.year) ? { year: String(tmdbInfo.year) } : {});
+          }, effectiveImdbId ? { imdb: effectiveImdbId } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.title) ? { title: tmdbInfo.title } : {}), (tmdbInfo == null ? void 0 : tmdbInfo.year) ? { year: String(tmdbInfo.year) } : {});
           const serverInfo = {
             server,
             isTv,
@@ -1695,7 +1745,7 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
             episode: cleanEpisode,
             title: (tmdbInfo == null ? void 0 : tmdbInfo.title) || "",
             year: (tmdbInfo == null ? void 0 : tmdbInfo.year) || "",
-            imdbId: (tmdbInfo == null ? void 0 : tmdbInfo.imdbId) || ""
+            imdbId: effectiveImdbId
           };
           const sealed = yield seal(path, payloadObj, serverInfo);
           const res = yield fetch(`${apiHost}/g`, {

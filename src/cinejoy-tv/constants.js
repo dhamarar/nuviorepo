@@ -166,7 +166,7 @@ export const ISO_639_2_TO_1 = {
     slv: "sl",
     urd: "ur",
     tam: "ta",
-    te: "te",
+    tel: "te",
     mar: "mr",
     pan: "pa"
 };

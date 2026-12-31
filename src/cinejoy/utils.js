@@ -106,3 +106,33 @@ export async function getTmdbDetails(tmdbId, mediaType = "movie") {
     }
 }
 
+export async function resolveTmdbId(imdbId, mediaType = "movie") {
+    const cleanImdb = String(imdbId || "").trim();
+    if (!/^tt\d+$/i.test(cleanImdb)) return null;
+
+    try {
+        const type = mediaType === "tv" || mediaType === "series" ? "tv" : "movie";
+        const url = `${TMDB_BASE_URL}/find/${encodeURIComponent(cleanImdb)}?api_key=${TMDB_API_KEY}&external_source=imdb_id`;
+        const res = await fetch(url, {
+            headers: {
+                "Accept": "application/json",
+                "User-Agent": HEADERS["User-Agent"]
+            }
+        });
+        if (!res.ok) return null;
+
+        const data = await res.json();
+        const tvHit = Array.isArray(data.tv_results) && data.tv_results[0]?.id;
+        const movieHit = Array.isArray(data.movie_results) && data.movie_results[0]?.id;
+        const epShowHit = Array.isArray(data.tv_episode_results) && data.tv_episode_results[0]?.show_id;
+
+        const resolved = type === "tv"
+            ? (tvHit || epShowHit || movieHit)
+            : (movieHit || tvHit || epShowHit);
+
+        return resolved ? String(resolved) : null;
+    } catch (e) {
+        console.warn("[Cinejoy] IMDb-to-TMDB conversion error:", e.message);
+        return null;
+    }
+}

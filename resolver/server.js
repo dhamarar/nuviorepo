@@ -840,7 +840,7 @@ async function handleRequest(req, res) {
 
                 if (item.type === "hls" && item.playlist) {
                     try {
-                        const m3u8Res = await fetch(item.playlist, { headers: streamHeaders });
+                        const m3u8Res = await fetch(item.playlist, { headers: { ...streamHeaders } });
                         if (m3u8Res.ok) {
                             const m3u8Text = await m3u8Res.text();
                             const variants = parseHlsVariants(m3u8Text, item.playlist);
