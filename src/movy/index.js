@@ -14,7 +14,7 @@ async function onSettings() {
             options: [
                 { label: "Otomatis (Server Terbaik - Rekomendasi)", value: "auto" },
                 { label: "Server Utama + Cadangan (Top 2)", value: "top2" },
-                { label: "Semua Server (17 Server)", value: "all" },
+                { label: "Semua Server (16 Server)", value: "all" },
                 { label: "Hanya Miami (4K / 1080p)", value: "miami" },
                 { label: "Hanya Boise (4K / 1080p)", value: "boise" },
                 { label: "Hanya Vegas (Fast Adaptive HLS)", value: "vegas" },
@@ -65,7 +65,7 @@ async function queryServer(server, baseParams, cleanTmdb, sharedSeed, centralSub
     try {
         const params = { ...baseParams };
 
-        if (server.id === "chicago") {
+        if (server.id === "chicago" || server.id === "nashville") {
             const altTitle = tmdbInfo?.originalTitle && tmdbInfo?.originalTitle !== tmdbInfo?.title ? tmdbInfo.originalTitle : undefined;
             if (altTitle) params.altTitle = encodeURIComponent(altTitle);
         } else if (server.id === "berlin") {
@@ -106,8 +106,8 @@ async function queryServer(server, baseParams, cleanTmdb, sharedSeed, centralSub
                 quality: qBadge,
                 headers: {
                     "User-Agent": HEADERS["User-Agent"],
-                    "Referer": "https://www.movy.sx/",
-                    "Origin": "https://www.movy.sx"
+                    "Referer": HEADERS.Referer,
+                    "Origin": HEADERS.Origin
                 },
                 subtitles: combinedSubtitles
             };
@@ -208,7 +208,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
             }
         }
 
-        // Tier 3: Other English Servers
+        // Tier 3: Other English Servers (includes Nashville DASH fallback)
         const tier3 = ALL_SERVERS.filter(s => s.group === "en" && !["miami", "boise", "vegas", "reno", "chicago"].includes(s.id));
         const tier3Results = await Promise.all(tier3.map(s => queryServer(s, baseParams, cleanTmdb, sharedSeed, centralSubs, tmdbInfo)));
         for (const res of tier3Results) {
@@ -233,7 +233,7 @@ async function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) 
         const topStreams = [];
         const checkedServers = [
             "miami", "boise", "vegas", "reno", "chicago",
-            "oakland", "seattle", "phoenix", "atlanta", "portland", "austin", "dallas"
+            "nashville", "oakland", "seattle", "phoenix", "portland", "austin"
         ];
 
         // Check in pairs until we have 2 working servers

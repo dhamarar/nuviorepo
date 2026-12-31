@@ -1,8 +1,10 @@
-import { SUBTITLES_API_URL, HEADERS, LANGUAGE_MAP } from './constants.js';
+import { SUBTITLES_API_URL, HEADERS, LANGUAGE_MAP, ALLOWED_SUBTITLE_LANGS } from './constants.js';
 
 export function resolveLanguageCode(langStr) {
-    if (!langStr) return "en";
+    if (!langStr) return "";
     const clean = String(langStr).trim().toLowerCase();
+    if (clean === "eng") return "en";
+    if (clean === "ind" || clean.includes("indonesia")) return "id";
     if (LANGUAGE_MAP[clean]) {
         return LANGUAGE_MAP[clean];
     }
@@ -12,11 +14,11 @@ export function resolveLanguageCode(langStr) {
     }
     // Search substring
     for (const [name, code] of Object.entries(LANGUAGE_MAP)) {
-        if (clean.includes(name) || name.includes(clean)) {
+        if (clean.includes(name)) {
             return code;
         }
     }
-    return "en";
+    return "";
 }
 
 export async function fetchCentralSubtitles(tmdbId, isTv, season, episode, maxPerLang = 3) {
@@ -39,6 +41,9 @@ export async function fetchCentralSubtitles(tmdbId, isTv, season, episode, maxPe
             if (!item || !item.url) continue;
 
             const langCode = resolveLanguageCode(item.language || item.display);
+            if (!ALLOWED_SUBTITLE_LANGS.has(langCode)) {
+                continue;
+            }
             const currentCount = languageCounts[langCode] || 0;
 
             if (maxPerLang > 0 && currentCount >= maxPerLang) {
@@ -55,7 +60,7 @@ export async function fetchCentralSubtitles(tmdbId, isTv, season, episode, maxPe
                 language: langCode,
                 name: displayName,
                 headers: {
-                    "Referer": "https://www.movy.sx/",
+                    "Referer": HEADERS.Referer,
                     "User-Agent": HEADERS["User-Agent"]
                 }
             });
@@ -78,13 +83,16 @@ export function formatServerSubtitles(rawSubs) {
         if (!sub || !sub.url) continue;
         const langName = sub.language || sub.lang || "Unknown";
         const langCode = resolveLanguageCode(langName);
+        if (!ALLOWED_SUBTITLE_LANGS.has(langCode)) {
+            continue;
+        }
 
         results.push({
             url: sub.url,
             language: langCode,
             name: langName,
             headers: {
-                "Referer": "https://www.movy.sx/",
+                "Referer": HEADERS.Referer,
                 "User-Agent": HEADERS["User-Agent"]
             }
         });

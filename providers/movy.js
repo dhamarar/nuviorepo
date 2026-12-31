@@ -1,6 +1,6 @@
 /**
  * movy - Built from src/movy/
- * Generated: 2026-10-28T05:59:02.396Z
+ * Generated: 2026-12-31T08:16:30.043Z
  */
 var __defProp = Object.defineProperty;
 var __getOwnPropSymbols = Object.getOwnPropertySymbols;
@@ -40,6 +40,7 @@ var __async = (__this, __arguments, generator) => {
 };
 
 // src/movy/constants.js
+var BASE_URL = "https://www.movy.sc";
 var STREAM_API_URL = "https://api.wecollege.net";
 var SUBTITLES_API_URL = "https://subtitles.vidy.st";
 var TMDB_PROXY_URL = "https://db.wecollege.net/3";
@@ -47,29 +48,29 @@ var TMDB_BASE_URL = "https://api.themoviedb.org/3";
 var TMDB_API_KEY = "8476a7ab80ad76f0936744df0430e67c";
 var HEADERS = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  "Referer": "https://www.movy.sx/",
-  "Origin": "https://www.movy.sx",
+  "Referer": `${BASE_URL}/`,
+  "Origin": BASE_URL,
   "Accept": "application/json, text/plain, */*"
 };
 var ALL_SERVERS = [
   { id: "miami", name: "Miami", note: "Original audio / 4K", lang: "en", group: "en" },
   { id: "boise", name: "Boise", note: "Original audio / 4K", lang: "en", group: "en" },
+  { id: "nashville", name: "Nashville", note: "Original audio", lang: "en", group: "en" },
+  { id: "chicago", name: "Chicago", note: "Original audio", lang: "en", group: "en" },
   { id: "vegas", name: "Vegas", note: "Original audio", lang: "en", group: "en" },
   { id: "reno", name: "Reno", note: "Original audio", lang: "en", group: "en" },
-  { id: "chicago", name: "Chicago", note: "Original audio", lang: "en", group: "en" },
   { id: "oakland", name: "Oakland", note: "Original audio", lang: "en", group: "en" },
   { id: "seattle", name: "Seattle", note: "Original audio", lang: "en", group: "en" },
   { id: "phoenix", name: "Phoenix", note: "Original audio", lang: "en", group: "en" },
-  { id: "atlanta", name: "Atlanta", note: "Original audio", lang: "en", group: "en" },
   { id: "portland", name: "Portland", note: "Original audio", lang: "en", group: "en" },
   { id: "austin", name: "Austin", note: "Original audio", lang: "en", group: "en", filter: (s) => s.quality === "English" },
-  { id: "dallas", name: "Dallas", note: "Original audio", lang: "en", group: "en" },
   { id: "munich", name: "Munich", note: "German audio", lang: "de", group: "multi", extraParams: { language: "german" } },
   { id: "berlin", name: "Berlin", note: "German audio", lang: "de", group: "multi", altTitleKey: "titleGerman" },
   { id: "paris", name: "Paris", note: "French audio", lang: "fr", group: "multi" },
   { id: "delhi", name: "Delhi", note: "Hindi audio", lang: "hi", group: "multi", filter: (s) => s.quality === "Hindi" },
   { id: "cancun", name: "Cancun", note: "Spanish audio", lang: "es", group: "multi" }
 ];
+var ALLOWED_SUBTITLE_LANGS = /* @__PURE__ */ new Set(["en", "id"]);
 var LANGUAGE_MAP = {
   english: "en",
   indonesian: "id",
@@ -374,8 +375,12 @@ function fetchServerSources(serverId, params, tmdbId, existingSeed = null) {
 // src/movy/subtitles.js
 function resolveLanguageCode(langStr) {
   if (!langStr)
-    return "en";
+    return "";
   const clean = String(langStr).trim().toLowerCase();
+  if (clean === "eng")
+    return "en";
+  if (clean === "ind" || clean.includes("indonesia"))
+    return "id";
   if (LANGUAGE_MAP[clean]) {
     return LANGUAGE_MAP[clean];
   }
@@ -383,11 +388,11 @@ function resolveLanguageCode(langStr) {
     return clean;
   }
   for (const [name, code] of Object.entries(LANGUAGE_MAP)) {
-    if (clean.includes(name) || name.includes(clean)) {
+    if (clean.includes(name)) {
       return code;
     }
   }
-  return "en";
+  return "";
 }
 function fetchCentralSubtitles(tmdbId, isTv, season, episode, maxPerLang = 3) {
   return __async(this, null, function* () {
@@ -408,6 +413,9 @@ function fetchCentralSubtitles(tmdbId, isTv, season, episode, maxPerLang = 3) {
         if (!item || !item.url)
           continue;
         const langCode = resolveLanguageCode(item.language || item.display);
+        if (!ALLOWED_SUBTITLE_LANGS.has(langCode)) {
+          continue;
+        }
         const currentCount = languageCounts[langCode] || 0;
         if (maxPerLang > 0 && currentCount >= maxPerLang) {
           continue;
@@ -421,7 +429,7 @@ function fetchCentralSubtitles(tmdbId, isTv, season, episode, maxPerLang = 3) {
           language: langCode,
           name: displayName,
           headers: {
-            "Referer": "https://www.movy.sx/",
+            "Referer": HEADERS.Referer,
             "User-Agent": HEADERS["User-Agent"]
           }
         });
@@ -443,12 +451,15 @@ function formatServerSubtitles(rawSubs) {
       continue;
     const langName = sub.language || sub.lang || "Unknown";
     const langCode = resolveLanguageCode(langName);
+    if (!ALLOWED_SUBTITLE_LANGS.has(langCode)) {
+      continue;
+    }
     results.push({
       url: sub.url,
       language: langCode,
       name: langName,
       headers: {
-        "Referer": "https://www.movy.sx/",
+        "Referer": HEADERS.Referer,
         "User-Agent": HEADERS["User-Agent"]
       }
     });
@@ -571,7 +582,7 @@ function onSettings() {
         options: [
           { label: "Otomatis (Server Terbaik - Rekomendasi)", value: "auto" },
           { label: "Server Utama + Cadangan (Top 2)", value: "top2" },
-          { label: "Semua Server (17 Server)", value: "all" },
+          { label: "Semua Server (16 Server)", value: "all" },
           { label: "Hanya Miami (4K / 1080p)", value: "miami" },
           { label: "Hanya Boise (4K / 1080p)", value: "boise" },
           { label: "Hanya Vegas (Fast Adaptive HLS)", value: "vegas" },
@@ -621,7 +632,7 @@ function queryServer(server, baseParams, cleanTmdb, sharedSeed, centralSubs, tmd
       return [];
     try {
       const params = __spreadValues({}, baseParams);
-      if (server.id === "chicago") {
+      if (server.id === "chicago" || server.id === "nashville") {
         const altTitle = (tmdbInfo == null ? void 0 : tmdbInfo.originalTitle) && (tmdbInfo == null ? void 0 : tmdbInfo.originalTitle) !== (tmdbInfo == null ? void 0 : tmdbInfo.title) ? tmdbInfo.originalTitle : void 0;
         if (altTitle)
           params.altTitle = encodeURIComponent(altTitle);
@@ -657,8 +668,8 @@ function queryServer(server, baseParams, cleanTmdb, sharedSeed, centralSubs, tmd
           quality: qBadge,
           headers: {
             "User-Agent": HEADERS["User-Agent"],
-            "Referer": "https://www.movy.sx/",
-            "Origin": "https://www.movy.sx"
+            "Referer": HEADERS.Referer,
+            "Origin": HEADERS.Origin
           },
           subtitles: combinedSubtitles
         };
@@ -764,13 +775,12 @@ function getStreams(tmdbId, mediaType = "movie", season = 1, episode = 1) {
         "vegas",
         "reno",
         "chicago",
+        "nashville",
         "oakland",
         "seattle",
         "phoenix",
-        "atlanta",
         "portland",
-        "austin",
-        "dallas"
+        "austin"
       ];
       for (let i = 0; i < checkedServers.length; i += 2) {
         const pair = [serverMap.get(checkedServers[i]), serverMap.get(checkedServers[i + 1])].filter(Boolean);
